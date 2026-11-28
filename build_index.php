@@ -1,30 +1,28 @@
 <?php
-
-require __DIR__ . '/vendor/autoload.php';
-
-use GeojsonLookup\GeoHashIndexer;
-
-$geojsonPath = isset($argv[1]) ? $argv[1] : __DIR__ . '/county.json';
-if (!is_file($geojsonPath)) {
-    fwrite(STDERR, "GeoJSON 文件不存在: {$geojsonPath}\n");
-    exit(1);
+$countyPath = __DIR__ . '/county.json';
+$aroundPath = __DIR__ . '/around.json';
+$data = json_decode(file_get_contents($countyPath), true);
+$around = array();
+foreach ($data['features'] as $f) {
+    $gb = $f['properties']['gb'];
+    if ($gb === '' || $gb === null) continue;
+    $minLng = PHP_FLOAT_MAX;
+    $minLat = PHP_FLOAT_MAX;
+    $maxLng = -PHP_FLOAT_MAX;
+    $maxLat = -PHP_FLOAT_MAX;
+    foreach ($f['geometry']['coordinates'] as $polygon) {
+        foreach ($polygon as $ring) {
+            foreach ($ring as $pt) {
+                if ($pt[0] < $minLng) $minLng = $pt[0];
+                if ($pt[0] > $maxLng) $maxLng = $pt[0];
+                if ($pt[1] < $minLat) $minLat = $pt[1];
+                if ($pt[1] > $maxLat) $maxLat = $pt[1];
+            }
+        }
+    }
+    $around[(string)$gb] = array(
+        round($minLng, 6), round($minLat, 6),
+        round($maxLng, 6), round($maxLat, 6),
+    );
 }
-$content = file_get_contents($geojsonPath);
-$data = json_decode($content, true);
-if (!isset($data['features']) || !is_array($data['features'])) {
-    fwrite(STDERR, "无效的 GeoJSON 格式\n");
-    exit(1);
-}
-$indexer = new GeoHashIndexer();
-$index = $indexer->buildFromFeatures($data['features']);
-$cacheDir = sys_get_temp_dir() . '/geo-county-cache';
-if (!is_dir($cacheDir)) {
-    mkdir($cacheDir, 0755, true);
-}
-$hash = md5($content);
-$path = $cacheDir . '/geohash_' . $hash . '.php';
-file_put_contents($path, "<?php\nreturn " . var_export($index, true) . ";\n");
-echo "索引生成完成\n";
-echo "  源文件: {$geojsonPath}\n";
-echo "  网格数: " . count($index) . "\n";
-echo "  缓存:   {$path}\n";
+file_put_contents($aroundPath, json_encode($around));

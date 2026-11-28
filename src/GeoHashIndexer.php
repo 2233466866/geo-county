@@ -22,7 +22,7 @@ class GeoHashIndexer
                 continue;
             }
             $gb = $feature['properties']['gb'];
-            if ($gb === null) {
+            if ($gb === null || $gb === '') {
                 continue;
             }
             $multi = $type === 'MultiPolygon'

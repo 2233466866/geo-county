@@ -4,51 +4,42 @@ namespace GeojsonLookup;
 
 class CountyLocator
 {
-    private $geojsonData;
-    private $gridIndex;
-    private $featuresByGb;
-    private $indexer;
-    private static $cacheDir = null;
+    private static $shared = null;
+    private static $neighbors = null;
 
-    public function __construct($geojsonPath = null)
+    public function __construct()
     {
-        if ($geojsonPath === null || $geojsonPath === '') {
-            $geojsonPath = __DIR__ . '/../county.json';
-        } elseif (!is_file($geojsonPath)) {
-            $geojsonPath = __DIR__ . '/../county.json';
+        if (self::$shared !== null) {
+            return;
         }
-        $jsonContent = @file_get_contents($geojsonPath);
-        if ($jsonContent === false) {
-            throw new \InvalidArgumentException('无法读取 GeoJSON 文件: ' . $geojsonPath);
-        }
-        $data = json_decode($jsonContent, true);
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            throw new \InvalidArgumentException('无效的JSON文件: ' . json_last_error_msg());
-        }
-        if (!isset($data['features']) || !is_array($data['features'])) {
-            throw new \InvalidArgumentException('无效的GeoJSON格式');
-        }
-        $this->geojsonData = $data;
-        $this->featuresByGb = array();
-        foreach ($data['features'] as $feature) {
-            if (isset($feature['properties']['gb'])) {
-                $gb = $feature['properties']['gb'];
-                if ($gb !== null) {
-                    $this->featuresByGb[$gb] = $feature;
-                }
+        $data = json_decode(file_get_contents(__DIR__ . '/../county.json'), true);
+        $bboxes = json_decode(file_get_contents(__DIR__ . '/../around.json'), true);
+        $featuresByGb = array();
+        foreach ($data['features'] as $f) {
+            $gb = $f['properties']['gb'];
+            if ($gb === null || $gb === '') {
+                continue;
             }
+            $featuresByGb[$gb] = array(
+                'gb'     => $gb,
+                'name'   => isset($f['properties']['name']) ? $f['properties']['name'] : null,
+                'type'   => $f['geometry']['type'],
+                'coords' => $f['geometry']['coordinates'],
+                'bbox'   => isset($bboxes[$gb]) ? $bboxes[$gb] : null,
+            );
         }
-        $this->indexer = new GeoHashIndexer();
-        $this->gridIndex = $this->loadOrBuildIndex($jsonContent, $data['features']);
+        $indexer = new GeoHashIndexer();
+        self::$shared = array(
+            'indexer'      => $indexer,
+            'gridIndex'    => $indexer->buildFromFeatures($data['features']),
+            'featuresByGb' => $featuresByGb,
+        );
     }
 
     public function getGbCode($longitude, $latitude)
     {
-        $feature = $this->findFeature($longitude, $latitude);
-        if ($feature === null) {
-            return null;
-        }
-        return isset($feature['properties']['gb']) ? $feature['properties']['gb'] : null;
+        $f = $this->findFeature($longitude, $latitude);
+        return $f === null ? null : $f['gb'];
     }
 
     public function batchGetGbCodes($coordinates)
@@ -58,11 +49,10 @@ class CountyLocator
             if (!isset($coord['lng']) || !isset($coord['lat'])) {
                 continue;
             }
-            $gbCode = $this->getGbCode($coord['lng'], $coord['lat']);
             $results[] = array(
                 'longitude' => $coord['lng'],
                 'latitude'  => $coord['lat'],
-                'gb_code'   => $gbCode,
+                'gb_code'   => $this->getGbCode($coord['lng'], $coord['lat']),
             );
         }
         return $results;
@@ -70,133 +60,94 @@ class CountyLocator
 
     public function getCountyInfo($longitude, $latitude)
     {
-        $feature = $this->findFeature($longitude, $latitude);
-        if ($feature === null) {
+        $f = $this->findFeature($longitude, $latitude);
+        if ($f === null) {
             return null;
         }
-        return array(
-            'name' => isset($feature['properties']['name']) ? $feature['properties']['name'] : null,
-            'gb'   => isset($feature['properties']['gb']) ? $feature['properties']['gb'] : null,
-        );
+        return array('name' => $f['name'], 'gb' => $f['gb']);
     }
 
     public static function clearIndexCache()
     {
-        $dir = self::getCacheDir();
-        $count = 0;
-        $files = glob($dir . '/geohash_*.php');
-        if ($files === false) {
-            $files = array();
+        if (self::$shared === null) {
+            return 0;
         }
-        foreach ($files as $file) {
-            if (@unlink($file)) {
-                $count++;
-            }
-        }
-        return $count;
+        self::$shared = null;
+        return 1;
     }
 
     private function findFeature($longitude, $latitude)
     {
-        $hash = $this->indexer->encode($latitude, $longitude, GeoHashIndexer::PRECISION);
-        $candidates = $this->gatherCandidates($hash);
-        if (empty($candidates)) {
-            return null;
+        $hash = self::$shared['indexer']->encode($latitude, $longitude, GeoHashIndexer::PRECISION);
+        $gridIndex    = self::$shared['gridIndex'];
+        $featuresByGb = self::$shared['featuresByGb'];
+        $seen = array();
+        $gbList = array();
+        if (isset($gridIndex[$hash])) {
+            foreach ($gridIndex[$hash] as $gb) {
+                if (!isset($seen[$gb])) {
+                    $seen[$gb] = true;
+                    $gbList[] = $gb;
+                }
+            }
         }
-        foreach ($candidates as $gb) {
-            if (!isset($this->featuresByGb[$gb])) {
+        foreach ($this->neighborHashes($hash) as $nHash) {
+            if (!isset($gridIndex[$nHash])) {
                 continue;
             }
-            $feature = $this->featuresByGb[$gb];
-            $type = isset($feature['geometry']['type']) ? $feature['geometry']['type'] : '';
-            $coords = isset($feature['geometry']['coordinates']) ? $feature['geometry']['coordinates'] : array();
-            if (PolygonHelper::pointInGeometry($longitude, $latitude, $type, $coords)) {
-                return $feature;
+            foreach ($gridIndex[$nHash] as $gb) {
+                if (!isset($seen[$gb])) {
+                    $seen[$gb] = true;
+                    $gbList[] = $gb;
+                }
+            }
+        }
+        foreach ($gbList as $gb) {
+            $f = $featuresByGb[$gb];
+            if ($f['bbox'] !== null) {
+                $b = $f['bbox'];
+                if ($longitude < $b[0] || $longitude > $b[2] || $latitude < $b[1] || $latitude > $b[3]) {
+                    continue;
+                }
+            }
+            if (PolygonHelper::pointInGeometry($longitude, $latitude, $f['type'], $f['coords'])) {
+                return $f;
             }
         }
         return null;
     }
 
-    private function gatherCandidates($centerHash)
-    {
-        $candidates = array();
-        if (isset($this->gridIndex[$centerHash])) {
-            foreach ($this->gridIndex[$centerHash] as $gb) {
-                $candidates[$gb] = true;
-            }
-        }
-        foreach ($this->neighborHashes($centerHash) as $nHash) {
-            if (isset($this->gridIndex[$nHash])) {
-                foreach ($this->gridIndex[$nHash] as $gb) {
-                    $candidates[$gb] = true;
-                }
-            }
-        }
-        return array_keys($candidates);
-    }
-
     private function neighborHashes($hash)
     {
+        if (self::$neighbors === null) {
+            $table = array();
+            for ($i = 0; $i < 32; $i++) {
+                $list = array();
+                for ($d = -2; $d <= 2; $d++) {
+                    if ($d === 0) {
+                        continue;
+                    }
+                    $ni = $i + $d;
+                    if ($ni >= 0 && $ni < 32) {
+                        $list[] = GeoHashIndexer::BASE32[$ni];
+                    }
+                }
+                $table[GeoHashIndexer::BASE32[$i]] = $list;
+            }
+            self::$neighbors = $table;
+        }
         if (strlen($hash) < 2) {
             return array();
         }
-        $prefix   = substr($hash, 0, -1);
-        $lastChar = substr($hash, -1);
-        $base32   = '0123456789bcdefghjkmnpqrstuvwxyz';
-        $idx      = strpos($base32, $lastChar);
-        if ($idx === false) {
+        $last = substr($hash, -1);
+        if (!isset(self::$neighbors[$last])) {
             return array();
         }
-        $neighbors = array();
-        for ($d = -2; $d <= 2; $d++) {
-            if ($d === 0) {
-                continue;
-            }
-            $ni = $idx + $d;
-            if ($ni >= 0 && $ni < 32) {
-                $neighbors[] = $prefix . $base32[$ni];
-            }
+        $prefix = substr($hash, 0, -1);
+        $result = array();
+        foreach (self::$neighbors[$last] as $c) {
+            $result[] = $prefix . $c;
         }
-        return $neighbors;
-    }
-
-    private function loadOrBuildIndex($jsonContent, $features)
-    {
-        $contentHash = md5($jsonContent);
-        $cacheDir = self::getCacheDir();
-        $cachePath = $cacheDir . '/geohash_' . $contentHash . '.php';
-        if (is_file($cachePath)) {
-            $cached = @include $cachePath;
-            if (is_array($cached) && !empty($cached)) {
-                return $cached;
-            }
-        }
-        $index = $this->indexer->buildFromFeatures($features);
-        if (is_writable($cacheDir)) {
-            @file_put_contents(
-                $cachePath,
-                "<?php\nreturn " . var_export($index, true) . ";\n"
-            );
-        }
-        return $index;
-    }
-
-    private static function getCacheDir()
-    {
-        if (self::$cacheDir !== null) {
-            return self::$cacheDir;
-        }
-        $dir = sys_get_temp_dir() . '/geo-county-cache';
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0755, true);
-        }
-        if (!is_writable($dir)) {
-            $dir = __DIR__ . '/../data';
-            if (!is_dir($dir)) {
-                @mkdir($dir, 0755, true);
-            }
-        }
-        self::$cacheDir = $dir;
-        return $dir;
+        return $result;
     }
 }
