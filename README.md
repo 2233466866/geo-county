@@ -23,8 +23,8 @@ require 'vendor/autoload.php';
 
 use GeojsonLookup\CountyLocator;
 
-// 初始化查找器（需要 GeoJSON 文件路径）
-$locator = new CountyLocator('path/to/your/geojson.json');
+// 初始化查找器
+$locator = new CountyLocator();
 
 // 获取行政区划编码
 $gbCode = $locator->getGbCode(115.008321, 30.407552);
