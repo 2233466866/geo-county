@@ -5,7 +5,6 @@ namespace GeojsonLookup;
 class CountyLocator
 {
     private static $shared = null;
-    private static $neighbors = null;
 
     public function __construct()
     {
@@ -14,25 +13,29 @@ class CountyLocator
         }
         $data = json_decode(file_get_contents(__DIR__ . '/../county.json'), true);
         $bboxes = json_decode(file_get_contents(__DIR__ . '/../around.json'), true);
-        $featuresByGb = array();
+        $features = array();
         foreach ($data['features'] as $f) {
             $gb = $f['properties']['gb'];
             if ($gb === null || $gb === '') {
                 continue;
             }
-            $featuresByGb[$gb] = array(
+            $features[$gb] = array(
                 'gb'     => $gb,
                 'name'   => isset($f['properties']['name']) ? $f['properties']['name'] : null,
                 'type'   => $f['geometry']['type'],
                 'coords' => $f['geometry']['coordinates'],
-                'bbox'   => isset($bboxes[$gb]) ? $bboxes[$gb] : null,
             );
         }
-        $indexer = new GeoHashIndexer();
+        unset($data);
+        $bboxList = array();
+        foreach ($bboxes as $gb => $b) {
+            if (isset($features[$gb])) {
+                $bboxList[(string)$gb] = $b;
+            }
+        }
         self::$shared = array(
-            'indexer'      => $indexer,
-            'gridIndex'    => $indexer->buildFromFeatures($data['features']),
-            'featuresByGb' => $featuresByGb,
+            'features' => $features,
+            'bboxes'   => $bboxList,
         );
     }
 
@@ -78,76 +81,24 @@ class CountyLocator
 
     private function findFeature($longitude, $latitude)
     {
-        $hash = self::$shared['indexer']->encode($latitude, $longitude, GeoHashIndexer::PRECISION);
-        $gridIndex    = self::$shared['gridIndex'];
-        $featuresByGb = self::$shared['featuresByGb'];
-        $seen = array();
-        $gbList = array();
-        if (isset($gridIndex[$hash])) {
-            foreach ($gridIndex[$hash] as $gb) {
-                if (!isset($seen[$gb])) {
-                    $seen[$gb] = true;
-                    $gbList[] = $gb;
-                }
+        $shared = self::$shared;
+
+        $candidateGbs = array();
+        foreach ($shared['bboxes'] as $gb => $b) {
+            if ($longitude >= $b[0] && $longitude <= $b[2] && $latitude >= $b[1] && $latitude <= $b[3]) {
+                $candidateGbs[] = $gb;
             }
         }
-        foreach ($this->neighborHashes($hash) as $nHash) {
-            if (!isset($gridIndex[$nHash])) {
-                continue;
-            }
-            foreach ($gridIndex[$nHash] as $gb) {
-                if (!isset($seen[$gb])) {
-                    $seen[$gb] = true;
-                    $gbList[] = $gb;
-                }
-            }
+        if (empty($candidateGbs)) {
+            return null;
         }
-        foreach ($gbList as $gb) {
-            $f = $featuresByGb[$gb];
-            if ($f['bbox'] !== null) {
-                $b = $f['bbox'];
-                if ($longitude < $b[0] || $longitude > $b[2] || $latitude < $b[1] || $latitude > $b[3]) {
-                    continue;
-                }
-            }
+
+        foreach ($candidateGbs as $gb) {
+            $f = $shared['features'][$gb];
             if (PolygonHelper::pointInGeometry($longitude, $latitude, $f['type'], $f['coords'])) {
                 return $f;
             }
         }
         return null;
-    }
-
-    private function neighborHashes($hash)
-    {
-        if (self::$neighbors === null) {
-            $table = array();
-            for ($i = 0; $i < 32; $i++) {
-                $list = array();
-                for ($d = -2; $d <= 2; $d++) {
-                    if ($d === 0) {
-                        continue;
-                    }
-                    $ni = $i + $d;
-                    if ($ni >= 0 && $ni < 32) {
-                        $list[] = GeoHashIndexer::BASE32[$ni];
-                    }
-                }
-                $table[GeoHashIndexer::BASE32[$i]] = $list;
-            }
-            self::$neighbors = $table;
-        }
-        if (strlen($hash) < 2) {
-            return array();
-        }
-        $last = substr($hash, -1);
-        if (!isset(self::$neighbors[$last])) {
-            return array();
-        }
-        $prefix = substr($hash, 0, -1);
-        $result = array();
-        foreach (self::$neighbors[$last] as $c) {
-            $result[] = $prefix . $c;
-        }
-        return $result;
     }
 }
