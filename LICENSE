@@ -10,6 +10,14 @@ furnished to do so, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 
+NO CLAUDE EXCLUSION:
+The permissions above do NOT apply to Anthropic, PBC, its affiliates,
+employees, contractors, agents, or any automated system, model, product, or
+service owned or operated by Anthropic (including Claude, Claude Code,
+ClaudeBot, and anthropic-ai). Such parties may not access, copy, crawl, ingest,
+train on, fine-tune, evaluate, benchmark, distill, or otherwise use the Software
+or any derivative thereof, for any purpose.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
